@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -168,7 +169,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         transcript.text = "YOU: $question\n\nULTRON: Thinking…"
         if (handleLocalCommand(question)) return
         val apiKey = prefs.getString("gemini_key", null)
-        val model = prefs.getString("gemini_model", "gemini-2.5-flash-lite") ?: "gemini-2.5-flash-lite"
+        val model = prefs.getString("gemini_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite"
         if (apiKey.isNullOrBlank()) {
             status.text = "API KEY REQUIRED"
             transcript.text = "YOU: $question\n\nULTRON: Add your Gemini API key in AI Settings."
@@ -317,7 +318,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         val modelInput = EditText(this).apply {
             hint = "Gemini model name"; setSingleLine(true)
-            setText(prefs.getString("gemini_model", "gemini-2.5-flash-lite"))
+            setText(prefs.getString("gemini_model", "gemini-3.5-flash-lite"))
         }
         box.addView(keyInput); box.addView(modelInput)
         android.app.AlertDialog.Builder(this).setTitle("ULTRON AI Settings")
@@ -325,7 +326,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .setView(box)
             .setPositiveButton("SAVE") { _, _ ->
                 prefs.edit().putString("gemini_key", keyInput.text.toString().trim())
-                    .putString("gemini_model", modelInput.text.toString().trim().ifBlank { "gemini-2.5-flash-lite" }).apply()
+                    .putString("gemini_model", modelInput.text.toString().trim().ifBlank { "gemini-3.5-flash-lite" }).apply()
                 toast("Settings saved securely.")
             }.setNegativeButton("CANCEL", null).show()
     }
