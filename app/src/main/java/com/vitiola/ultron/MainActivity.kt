@@ -223,6 +223,31 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 } else reply("Please say a time, for example set an alarm for 7 AM.")
                 return true
             }
+            if (lower.startsWith("remember that ") || lower.startsWith("remember ")) {
+                val note = q.substringAfter("remember ").removePrefix("that ").trim()
+                if (note.isNotBlank()) {
+                    val notes = prefs.getStringSet("ultron_notes", emptySet())?.toMutableSet() ?: mutableSetOf()
+                    notes.add(note)
+                    prefs.edit().putStringSet("ultron_notes", notes).apply()
+                    reply("I saved that note on this phone.")
+                } else reply("Tell me what you want me to remember.")
+                return true
+            }
+            if (lower.contains("what do you remember") || lower.contains("show my notes") || lower.contains("my saved notes")) {
+                val notes = prefs.getStringSet("ultron_notes", emptySet())?.toList().orEmpty()
+                reply(if (notes.isEmpty()) "You have no saved notes yet." else "Your saved notes are: " + notes.joinToString(". "))
+                return true
+            }
+            if (lower.startsWith("text ") || lower.startsWith("send a text to ")) {
+                val recipient = if (lower.startsWith("text ")) q.substringAfter("text ").substringBefore(" saying ").trim()
+                    else q.substringAfter("send a text to ").substringBefore(" saying ").trim()
+                val message = q.substringAfter(" saying ", "")
+                val sms = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:" + android.net.Uri.encode(recipient)))
+                if (message.isNotBlank()) sms.putExtra("sms_body", message)
+                startActivity(sms)
+                reply("Opening your messaging app. Review and send the message yourself.")
+                return true
+            }
             if (lower.startsWith("open ")) {
                 val appName = q.substringAfter("open ").trim()
                 val app = packageManager.getInstalledApplications(0).firstOrNull {
