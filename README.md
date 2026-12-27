@@ -1,25 +1,33 @@
-# ULTRON — Web personal assistant
+# ULTRON — Personal AI Assistant (Web + Native Android)
 
-ULTRON is a React + Express rewrite of the original `Vitiola/ULTRON-Android` personal assistant.
+ULTRON is a Black Chrome futuristic AI assistant powered by Gemini via a secure server-side backend, with both:
 
-## Features
+- **Web App (`src/` + `server.ts`)**: Real-time 3D Three.js Black Chrome character, voice input/output, Hindi/Hinglish/English support, wake-phrase listening, structured Gemini action execution, and encrypted-free browser local storage.
+- **Native Android App (`android/`)**: Native Kotlin Android project with a 60 FPS procedural Black Chrome animated face (`UltronFaceView`), `SpeechRecognizer`, `TextToSpeech` with speaking sync, `WakeWordService`, encrypted local memory (`EncryptedSharedPreferences`), and real Android intents (app launcher, alarms, timers, reminders, Maps, search, flashlight, dialer/SMS confirmation).
 
-- Tap-to-speak voice input and spoken replies using the Web Speech API (plus a typed command input fallback).
-- Optional background phrase activation: click **ENABLE “HEY ULTRON”** to watch continuously for “Hey ULTRON” (and the same Hindi/English variants from the Android app) while the browser tab stays open, with an optional Web Notification hand-off and **STOP BACKGROUND LISTENING** control.
-- Server-side Gemini API integration through `POST /api/ultron/ask` using `@google/genai` (`ai.interactions.create`) with `GEMINI_API_KEY` from the server environment. Default model: `gemini-3.5-flash-lite` (with optional `gemini-helium` selection in **AI SETTINGS**).
-- Quick local commands: time/date, web search link, Google Maps navigation link, phone dialer link, live in-browser timers and alarms with chime + spoken alert, private local notes (“remember that …” / “what do you remember?”), and SMS draft links.
-- Private notes, preferences, and active timers/alarms stored locally in browser `localStorage`.
+## Architecture & Security
 
-## Browser limitations
+- **Server-side Gemini API (`server.ts`)**: Reads `GEMINI_API_KEY` from the server environment (`Settings > Secrets` in AI Studio). Default model: `gemini-3.5-flash-lite` (configurable via `GEMINI_DEFAULT_MODEL` or Settings).
+- **No API keys in APK or frontend bundles**: Both the web client and the native Android app send requests over HTTPS to `POST /api/ultron/ask` and check status via `GET /api/health`.
+- **Sensitive action confirmation**: Calls (`tel:`) and SMS drafts (`sms:`) always require explicit user confirmation and are never sent silently.
 
-- Continuous phrase activation uses browser speech recognition rather than a dedicated acoustic wake-word model, and stops if the tab is closed or the browser suspends it.
-- Browsers cannot launch installed native apps or open OS/Wi-Fi settings directly; those commands explain the limitation honestly.
-- Calls and messages are never sent automatically; ULTRON provides `tel:` / `sms:` / external links for manual confirmation.
-- In-browser timers and alarms require the tab to remain open to sound and speak alerts.
-- Notes are stored unencrypted in browser `localStorage` instead of AndroidX `EncryptedSharedPreferences`.
+## Configure Gemini
 
-## Development
+1. Open **Settings > Secrets** in AI Studio (or set `GEMINI_API_KEY` on your hosting server).
+2. Add your Gemini API key under the exact secret name `GEMINI_API_KEY`.
+3. Test via `GET /api/health` (or **Test server** inside the Android app's Settings dialog).
 
-- Set `GEMINI_API_KEY` in the server environment (see `.env.example`).
+## Build & Download Android APK (No Laptop Required)
+
+1. Sync this repository to `Vitiola/ULTRON-Android` on GitHub (`main` branch).
+2. Open **GitHub → Actions → ULTRON Android APK Build** on your phone.
+3. Open the latest successful workflow run (or tap **Run workflow**).
+4. Scroll to **Artifacts** and download **`ULTRON-debug-apk`**.
+5. Extract the ZIP and install `ULTRON-debug.apk` on your Android phone (allow installing from your browser/files app when prompted).
+
+*(Optional signed release builds run automatically if `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` are configured in GitHub repository secrets.)*
+
+## Local Web Development
+
 - `npm run dev` starts the Express server with Vite middleware on `http://0.0.0.0:3000`.
-- `npm run build` builds the frontend into `dist/`.
+- `npm run build` builds the React frontend into `dist/`.

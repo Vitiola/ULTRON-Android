@@ -21,8 +21,10 @@ import type {
   AssistantSettings,
   AssistantStatusLabel,
   SavedNote,
+  SavedReminder,
   TranscriptAction,
   TranscriptEntry,
+  UltronAction,
   UltronMode,
 } from './types';
 import { formatClock12, parseLocalCommand } from './utils/commands';
@@ -34,6 +36,7 @@ import { SideDrawer } from './components/SideDrawer';
 
 const STORAGE_KEYS = {
   notes: 'ultron_notes_v1',
+  reminders: 'ultron_reminders_v1',
   settings: 'ultron_settings_v1',
   timers: 'ultron_timers_v1',
   alarms: 'ultron_alarms_v1',
@@ -93,6 +96,9 @@ export default function App() {
   );
   const [notes, setNotes] = useState<SavedNote[]>(() =>
     readJson<SavedNote[]>(STORAGE_KEYS.notes, [])
+  );
+  const [reminders, setReminders] = useState<SavedReminder[]>(() =>
+    readJson<SavedReminder[]>(STORAGE_KEYS.reminders, [])
   );
   const [timers, setTimers] = useState<ActiveTimer[]>(() =>
     readJson<ActiveTimer[]>(STORAGE_KEYS.timers, [])
@@ -167,6 +173,14 @@ export default function App() {
 
   useEffect(() => {
     try {
+      window.localStorage.setItem(STORAGE_KEYS.reminders, JSON.stringify(reminders));
+    } catch {
+      // Ignore quota errors.
+    }
+  }, [reminders]);
+
+  useEffect(() => {
+    try {
       window.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
     } catch {
       // Ignore quota errors.
@@ -232,7 +246,8 @@ export default function App() {
       userText: string,
       assistantText: string,
       source: 'local' | 'gemini' | 'error',
-      action?: TranscriptAction
+      action?: TranscriptAction,
+      actionsExecuted?: string[]
     ) => {
       const entry: TranscriptEntry = {
         id: createId(),
@@ -241,12 +256,196 @@ export default function App() {
         timestamp: Date.now(),
         source,
         action,
+        actionsExecuted,
       };
       setTranscript(entry);
       setHistory((prev) => [entry, ...prev].slice(0, 24));
     },
     []
   );
+
+  const executeStructuredActions = useCallback((actions: UltronAction[]) => {
+    const summaries: string[] = [];
+    let primaryLink: TranscriptAction | undefined;
+    let honestNote: string | undefined;
+
+    for (const action of actions) {
+      switch (action.type) {
+        case 'save_note': {
+          if (action.text?.trim()) {
+            setNotes((prev) => [
+              { id: createId(), text: action.text!.trim(), createdAt: Date.now() },
+              ...prev,
+            ]);
+            summaries.push('Saved note');
+          }
+          break;
+        }
+        case 'recall_notes': {
+          const allNotes = notesRef.current.map((n) => n.text);
+          honestNote =
+            allNotes.length > 0
+              ? `Saved notes: ${allNotes.join('. ')}`
+              : 'You have no saved notes yet.';
+          summaries.push('Read notes');
+          break;
+        }
+        case 'set_reminder': {
+          if (action.text?.trim()) {
+            setReminders((prev) => [
+              {
+                id: createId(),
+                text: action.text!.trim(),
+                timeText: action.timeText?.trim(),
+                createdAt: Date.now(),
+              },
+              ...prev,
+            ]);
+            summaries.push(
+              action.timeText ? `Reminder saved (${action.timeText})` : 'Reminder saved'
+            );
+          }
+          break;
+        }
+        case 'set_timer': {
+          if (action.seconds && action.seconds > 0) {
+            setTimers((prev) => [
+              {
+                id: createId(),
+                label: action.label || 'ULTRON timer',
+                endsAt: Date.now() + action.seconds! * 1000,
+                totalSeconds: action.seconds!,
+                fired: false,
+              },
+              ...prev,
+            ]);
+            summaries.push(`Timer set (${action.seconds}s)`);
+          }
+          break;
+        }
+        case 'set_alarm': {
+          if (
+            typeof action.hour === 'number' &&
+            typeof action.minute === 'number'
+          ) {
+            const target = new Date();
+            target.setHours(action.hour, action.minute, 0, 0);
+            if (target.getTime() <= Date.now()) target.setDate(target.getDate() + 1);
+            setAlarms((prev) => [
+              {
+                id: createId(),
+                label: action.label || 'ULTRON alarm',
+                hour: action.hour!,
+                minute: action.minute!,
+                targetTimestamp: target.getTime(),
+                fired: false,
+              },
+              ...prev,
+            ]);
+            summaries.push(`Alarm set (${formatClock12(action.hour, action.minute)})`);
+          }
+          break;
+        }
+        case 'web_search': {
+          if (action.query?.trim()) {
+            primaryLink = {
+              label: `Search: ${action.query.trim().slice(0, 32)}`,
+              href: `https://www.google.com/search?q=${encodeURIComponent(action.query.trim())}`,
+              external: true,
+            };
+            summaries.push('Search link ready');
+          }
+          break;
+        }
+        case 'maps_navigation': {
+          if (action.destination?.trim()) {
+            primaryLink = {
+              label: `Directions: ${action.destination.trim().slice(0, 28)}`,
+              href: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(action.destination.trim())}`,
+              external: true,
+            };
+            summaries.push('Maps link ready');
+          }
+          break;
+        }
+        case 'open_url': {
+          if (action.url) {
+            try {
+              const parsed = new URL(action.url);
+              if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                primaryLink = {
+                  label: action.label || `Open ${parsed.hostname}`,
+                  href: parsed.toString(),
+                  external: true,
+                };
+                summaries.push('Link ready');
+              }
+            } catch {
+              // Ignore invalid URL
+            }
+          }
+          break;
+        }
+        case 'open_dialer': {
+          const cleanPhone = (action.phoneNumber || '').replace(/[^\d+*#]/g, '');
+          primaryLink = {
+            label: cleanPhone ? `Dial ${cleanPhone}` : 'Open phone dialer',
+            href: `tel:${cleanPhone}`,
+          };
+          summaries.push('Confirmation required: dialer');
+          break;
+        }
+        case 'draft_sms': {
+          const recipient = encodeURIComponent(action.recipient || '');
+          const body = action.message ? `?body=${encodeURIComponent(action.message)}` : '';
+          primaryLink = {
+            label: action.recipient ? `Review SMS to ${action.recipient}` : 'Open SMS draft',
+            href: `sms:${recipient}${body}`,
+          };
+          summaries.push('Confirmation required: SMS draft');
+          break;
+        }
+        case 'get_time': {
+          honestNote = `Current time is ${new Intl.DateTimeFormat(undefined, {
+            hour: 'numeric',
+            minute: '2-digit',
+            hour12: true,
+          }).format(new Date())}.`;
+          summaries.push('Checked time');
+          break;
+        }
+        case 'get_date': {
+          honestNote = `Today is ${new Intl.DateTimeFormat(undefined, {
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+          }).format(new Date())}.`;
+          summaries.push('Checked date');
+          break;
+        }
+        case 'open_app': {
+          honestNote = `Web browsers cannot launch installed apps like ${action.appName || 'that app'}. Install the native ULTRON Android app from GitHub Actions for full app launching.`;
+          summaries.push('Requires Android app');
+          break;
+        }
+        case 'toggle_flashlight': {
+          honestNote =
+            'Browsers cannot control the phone flashlight directly. Install the native ULTRON Android app for torch control.';
+          summaries.push('Requires Android app');
+          break;
+        }
+        case 'open_settings': {
+          honestNote =
+            'Browsers cannot open device system settings directly. Use the native ULTRON Android app for device settings intents.';
+          summaries.push('Requires Android app');
+          break;
+        }
+      }
+    }
+
+    return { summaries, primaryLink, honestNote };
+  }, []);
 
   const speakRef = useRef<(text: string) => void>(() => {});
 
@@ -326,11 +525,15 @@ export default function App() {
           body: JSON.stringify({
             question,
             model: settingsRef.current.model,
+            platform: 'web',
             history: context,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
           answer?: string;
+          reply?: string;
+          emotion?: string;
+          actions?: UltronAction[];
           error?: string;
         };
 
@@ -348,13 +551,36 @@ export default function App() {
         }
 
         setServerConfigured(true);
-        const answer = (data.answer ?? '').trim();
-        recordExchange(question, answer, 'gemini');
+        const rawActions = Array.isArray(data.actions) ? data.actions : [];
+        const executed = executeStructuredActions(rawActions);
+        const baseReply = (data.reply ?? data.answer ?? '').trim();
+        const finalAnswer = executed.honestNote
+          ? executed.honestNote
+          : baseReply || 'Done.';
+
+        recordExchange(
+          question,
+          finalAnswer,
+          'gemini',
+          executed.primaryLink,
+          executed.summaries
+        );
+
+        const emotionMode: UltronMode =
+          data.emotion === 'warning'
+            ? 'WARNING'
+            : data.emotion === 'error'
+              ? 'ERROR'
+              : data.emotion === 'success' || executed.summaries.length > 0
+                ? 'SUCCESS'
+                : 'IDLE';
+
         if (settingsRef.current.ttsEnabled) {
-          speakRef.current(answer);
+          setMode(emotionMode === 'WARNING' || emotionMode === 'ERROR' ? emotionMode : 'SPEAKING');
+          speakRef.current(finalAnswer);
         } else {
-          setMode('SUCCESS');
-          scheduleIdleReturn(1600);
+          setMode(emotionMode);
+          scheduleIdleReturn(1800);
         }
       } catch (err) {
         const detail = err instanceof Error ? err.message : 'Network error';
@@ -365,7 +591,7 @@ export default function App() {
         setIsSending(false);
       }
     },
-    [clearTransientModeTimer, recordExchange, scheduleIdleReturn]
+    [clearTransientModeTimer, executeStructuredActions, recordExchange, scheduleIdleReturn]
   );
 
   const handleListeningChange = useCallback(
@@ -585,8 +811,18 @@ export default function App() {
     [showNotice]
   );
 
+  const handleAddReminder = useCallback(
+    (text: string, timeText?: string) => {
+      setReminders((prev) => [{ id: createId(), text, timeText, createdAt: Date.now() }, ...prev]);
+      showNotice('Reminder saved.');
+    },
+    [showNotice]
+  );
+
   const activeTaskCount =
-    timers.filter((t) => !t.fired).length + alarms.filter((a) => !a.fired).length;
+    reminders.length +
+    timers.filter((t) => !t.fired).length +
+    alarms.filter((a) => !a.fired).length;
 
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-[#050608] text-[#EEF1F5]">
@@ -873,6 +1109,9 @@ export default function App() {
         notes={notes}
         onAddNote={handleAddNote}
         onDeleteNote={(id) => setNotes((prev) => prev.filter((n) => n.id !== id))}
+        reminders={reminders}
+        onAddReminder={handleAddReminder}
+        onDeleteReminder={(id) => setReminders((prev) => prev.filter((r) => r.id !== id))}
         timers={timers}
         alarms={alarms}
         now={now}

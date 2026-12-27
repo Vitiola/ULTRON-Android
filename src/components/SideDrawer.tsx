@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
-import { AlarmClock, Clock, ExternalLink, Trash2, X } from 'lucide-react';
-import type { ActiveAlarm, ActiveDrawer, ActiveTimer, SavedNote, TranscriptEntry } from '../types';
+import { AlarmClock, Bell, Clock, ExternalLink, Trash2, X } from 'lucide-react';
+import type {
+  ActiveAlarm,
+  ActiveDrawer,
+  ActiveTimer,
+  SavedNote,
+  SavedReminder,
+  TranscriptEntry,
+} from '../types';
 import { formatClock12, formatRemaining } from '../utils/commands';
 
 interface SideDrawerProps {
@@ -9,6 +16,9 @@ interface SideDrawerProps {
   notes: SavedNote[];
   onAddNote: (text: string) => void;
   onDeleteNote: (id: string) => void;
+  reminders: SavedReminder[];
+  onAddReminder: (text: string, timeText?: string) => void;
+  onDeleteReminder: (id: string) => void;
   timers: ActiveTimer[];
   alarms: ActiveAlarm[];
   now: number;
@@ -26,6 +36,9 @@ export function SideDrawer({
   notes,
   onAddNote,
   onDeleteNote,
+  reminders,
+  onAddReminder,
+  onDeleteReminder,
   timers,
   alarms,
   now,
@@ -37,6 +50,8 @@ export function SideDrawer({
   onClearHistory,
 }: SideDrawerProps) {
   const [noteText, setNoteText] = useState('');
+  const [reminderText, setReminderText] = useState('');
+  const [reminderWhen, setReminderWhen] = useState('');
   const [timerMinutes, setTimerMinutes] = useState('5');
   const [alarmTime, setAlarmTime] = useState('07:00');
 
@@ -55,7 +70,7 @@ export function SideDrawer({
     activeDrawer === 'memory'
       ? 'Memory'
       : activeDrawer === 'tasks'
-        ? 'Tasks & Timers'
+        ? 'Tasks & Reminders'
         : 'History';
 
   const handleNoteSubmit = (e: React.FormEvent) => {
@@ -64,6 +79,15 @@ export function SideDrawer({
     if (!cleaned) return;
     onAddNote(cleaned);
     setNoteText('');
+  };
+
+  const handleReminderSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = reminderText.trim();
+    if (!cleaned) return;
+    onAddReminder(cleaned, reminderWhen.trim() || undefined);
+    setReminderText('');
+    setReminderWhen('');
   };
 
   const handleTimerSubmit = (e: React.FormEvent) => {
@@ -167,6 +191,39 @@ export function SideDrawer({
             <div className="space-y-7">
               <div className="space-y-3">
                 <h3 className="text-xs font-medium tracking-wider text-[#8B95A5] uppercase">
+                  Add reminder
+                </h3>
+                <form onSubmit={handleReminderSubmit} className="space-y-2">
+                  <input
+                    type="text"
+                    value={reminderText}
+                    onChange={(e) => setReminderText(e.target.value)}
+                    placeholder="What should ULTRON remind you?"
+                    aria-label="Reminder text"
+                    className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#050608] px-3.5 py-2 text-sm text-[#EEF1F5] placeholder:text-[#8B95A5]/65 focus-visible:outline-2 focus-visible:outline-[#E11D38]"
+                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={reminderWhen}
+                      onChange={(e) => setReminderWhen(e.target.value)}
+                      placeholder="When (optional, e.g. tomorrow 9 AM)"
+                      aria-label="Reminder time"
+                      className="min-h-[42px] flex-1 rounded-xl border border-white/10 bg-[#050608] px-3.5 py-2 text-sm text-[#EEF1F5] placeholder:text-[#8B95A5]/65 focus-visible:outline-2 focus-visible:outline-[#E11D38]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!reminderText.trim()}
+                      className="min-h-[42px] rounded-xl bg-[#E11D38] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#FF2E4C] disabled:bg-white/10 disabled:text-[#8B95A5] whitespace-nowrap shrink-0"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="space-y-3">
+                <h3 className="text-xs font-medium tracking-wider text-[#8B95A5] uppercase">
                   Quick timer
                 </h3>
                 <form onSubmit={handleTimerSubmit} className="flex items-center gap-2">
@@ -182,7 +239,7 @@ export function SideDrawer({
                   <span className="text-sm text-[#8B95A5]">minutes</span>
                   <button
                     type="submit"
-                    className="ml-auto min-h-[44px] rounded-xl bg-[#E11D38] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#FF2E4C] whitespace-nowrap shrink-0"
+                    className="ml-auto min-h-[44px] rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium text-[#EEF1F5] transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
                   >
                     Start
                   </button>
@@ -211,12 +268,33 @@ export function SideDrawer({
               </div>
 
               <div className="border-t border-white/10 pt-5">
-                {timers.length === 0 && alarms.length === 0 ? (
+                {reminders.length === 0 && timers.length === 0 && alarms.length === 0 ? (
                   <p className="text-sm text-[#8B95A5]">
-                    No active timers or alarms. Keep this tab open for spoken alerts.
+                    No active reminders, timers, or alarms yet.
                   </p>
                 ) : (
                   <ul className="divide-y divide-white/10">
+                    {reminders.map((rem) => (
+                      <li key={rem.id} className="flex items-center justify-between gap-3 py-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Bell className="h-4 w-4 shrink-0 text-[#22D3EE]" />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm text-[#EEF1F5]">{rem.text}</p>
+                            {rem.timeText && (
+                              <p className="text-xs text-[#8B95A5]">{rem.timeText}</p>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteReminder(rem.id)}
+                          aria-label={`Remove reminder ${rem.text}`}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#8B95A5] hover:bg-white/5 hover:text-white"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
                     {timers.map((timer) => (
                       <li key={timer.id} className="flex items-center justify-between gap-3 py-3">
                         <div className="flex min-w-0 items-center gap-3">
@@ -295,6 +373,11 @@ export function SideDrawer({
                       <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#EEF1F5]">
                         {item.assistantText}
                       </p>
+                      {item.actionsExecuted && item.actionsExecuted.length > 0 && (
+                        <p className="text-xs text-[#8B95A5]">
+                          {item.actionsExecuted.join(' · ')}
+                        </p>
+                      )}
                       {item.action && (
                         <a
                           href={item.action.href}

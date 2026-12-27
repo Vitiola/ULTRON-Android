@@ -22,6 +22,43 @@ export type AssistantStatusLabel =
 
 export type GeminiModelId = 'gemini-3.5-flash-lite' | 'gemini-helium';
 
+export type UltronActionType =
+  | 'save_note'
+  | 'recall_notes'
+  | 'set_timer'
+  | 'set_alarm'
+  | 'set_reminder'
+  | 'web_search'
+  | 'maps_navigation'
+  | 'open_app'
+  | 'open_url'
+  | 'open_dialer'
+  | 'draft_sms'
+  | 'toggle_flashlight'
+  | 'open_settings'
+  | 'get_time'
+  | 'get_date';
+
+export interface UltronAction {
+  type: UltronActionType;
+  label?: string;
+  text?: string;
+  query?: string;
+  destination?: string;
+  appName?: string;
+  url?: string;
+  recipient?: string;
+  message?: string;
+  phoneNumber?: string;
+  timeText?: string;
+  setting?: string;
+  seconds?: number;
+  hour?: number;
+  minute?: number;
+  enabled?: boolean;
+  requiresConfirmation?: boolean;
+}
+
 export interface TranscriptAction {
   label: string;
   href: string;
@@ -35,6 +72,7 @@ export interface TranscriptEntry {
   timestamp: number;
   source: 'local' | 'gemini' | 'error';
   action?: TranscriptAction;
+  actionsExecuted?: string[];
 }
 
 export interface SavedNote {
@@ -58,6 +96,13 @@ export interface ActiveAlarm {
   minute: number;
   targetTimestamp: number;
   fired: boolean;
+}
+
+export interface SavedReminder {
+  id: string;
+  text: string;
+  timeText?: string;
+  createdAt: number;
 }
 
 export interface AssistantSettings {
