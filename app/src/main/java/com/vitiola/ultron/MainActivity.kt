@@ -20,6 +20,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.concurrent.Executors
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
@@ -121,6 +123,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun askUltron(question: String) {
         transcript.text = "YOU: $question\n\nULTRON: Thinking…"
+        if (handleLocalCommand(question)) return
         val apiKey = prefs.getString("gemini_key", null)
         val model = prefs.getString("gemini_model", "gemini-2.5-flash-lite") ?: "gemini-2.5-flash-lite"
         if (apiKey.isNullOrBlank()) {
@@ -158,6 +161,84 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             }
         }
+    }
+
+    private fun handleLocalCommand(raw: String): Boolean {
+        val q = raw.trim()
+        val lower = q.lowercase(Locale.getDefault())
+        fun reply(message: String) {
+            transcript.text = "YOU: $q\n\nULTRON: $message"
+            status.text = "READY"
+            speak(message)
+        }
+        try {
+            if (lower.contains("what time") || lower == "time" || lower.contains("current time")) {
+                reply("It is " + SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date()) + "."); return true
+            }
+            if (lower.contains("today's date") || lower.contains("what date") || lower == "date" || lower.contains("which day")) {
+                reply("Today is " + SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(Date()) + "."); return true
+            }
+            if (lower.contains("open settings") || lower == "settings") {
+                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)); reply("Opening Android settings."); return true
+            }
+            if (lower.contains("open wifi") || lower.contains("wifi settings")) {
+                startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)); reply("Opening Wi-Fi settings."); return true
+            }
+            if (lower.startsWith("search the web for ") || lower.startsWith("google ")) {
+                val query = if (lower.startsWith("google ")) q.substringAfter("google ") else q.substringAfter(" for ")
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(query))))
+                reply("Searching the web for " + query); return true
+            }
+            if (lower.startsWith("navigate to ") || lower.startsWith("directions to ")) {
+                val place = q.substringAfter(" to ")
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("google.navigation:q=" + android.net.Uri.encode(place))))
+                reply("Opening navigation to " + place); return true
+            }
+            if (lower.contains("open dialer") || lower.contains("open phone")) {
+                startActivity(Intent(Intent.ACTION_DIAL)); reply("Opening the phone dialer. You choose whether to place a call."); return true
+            }
+            if (lower.startsWith("set a timer for ") || lower.startsWith("set timer for ")) {
+                val phrase = q.substringAfter(" for ")
+                val number = Regex("\\d+").find(phrase)?.value?.toIntOrNull()
+                if (number != null) {
+                    val minutes = if (phrase.contains("hour", true)) number * 60 else number
+                    startActivity(Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+                        .putExtra(android.provider.AlarmClock.EXTRA_LENGTH, minutes * 60)
+                        .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "ULTRON timer"))
+                    reply("Opening timer for " + number + " " + if (phrase.contains("hour", true)) "hours." else "minutes.")
+                } else reply("Please say a number, such as set a timer for 5 minutes.")
+                return true
+            }
+            if (lower.startsWith("set an alarm for ") || lower.startsWith("set alarm for ")) {
+                val match = Regex("(?i)(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?").find(q.substringAfter(" for "))
+                if (match != null) {
+                    var hour = match.groupValues[1].toInt()
+                    val minute = match.groupValues[2].ifBlank { "0" }.toInt()
+                    when (match.groupValues[3].lowercase()) { "pm" -> if (hour < 12) hour += 12; "am" -> if (hour == 12) hour = 0 }
+                    startActivity(Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+                        .putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                        .putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                        .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "ULTRON alarm"))
+                    reply("Opening the alarm screen. Please confirm the alarm.")
+                } else reply("Please say a time, for example set an alarm for 7 AM.")
+                return true
+            }
+            if (lower.startsWith("open ")) {
+                val appName = q.substringAfter("open ").trim()
+                val app = packageManager.getInstalledApplications(0).firstOrNull {
+                    packageManager.getApplicationLabel(it).toString().equals(appName, true)
+                }
+                if (app != null) {
+                    val launch = packageManager.getLaunchIntentForPackage(app.packageName)
+                    if (launch != null) { startActivity(launch); reply("Opening " + appName) }
+                    else reply("I found the app, but Android does not provide a launch screen.")
+                    return true
+                }
+            }
+        } catch (e: Exception) {
+            reply("I couldn't complete that action. " + (e.message ?: "Please try again.")); return true
+        }
+        return false
     }
 
     private fun showSettings() {
