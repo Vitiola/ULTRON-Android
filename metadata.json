@@ -1,0 +1,10 @@
+{
+  "name": "ULTRON",
+  "description": "Personal voice and AI assistant rewritten from Vitiola/ULTRON-Android with Gemini AI, voice commands, wake phrase detection, timers, alarms, and local notes.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
