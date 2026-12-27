@@ -96,7 +96,7 @@ class WakeWordService : Service() {
 
     private fun inspectPhrase(spoken: String) {
         val normalized = spoken.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
         val wakeDetected = normalized.contains("hey ultron") ||
