@@ -1,28 +1,33 @@
-# ULTRON — Personal Android AI Assistant
+# ULTRON — Android personal assistant
 
-Native Kotlin Android app for Android 8.0+.
-
-## First build scope
-- Dark assistant interface
-- Tap-to-speak via Android SpeechRecognizer
-- Spoken replies via Android TextToSpeech
-- Gemini API integration with editable model name
-- API key encrypted on-device using AndroidX Security / Android Keystore
-- GitHub Actions debug APK build
+ULTRON is a native Android personal-assistant project. The current implementation provides:
+- Tap-to-speak voice input using Android's installed speech-recognition service.
+- Spoken replies using Android TextToSpeech.
+- Gemini API requests using a key stored with AndroidX encrypted preferences.
+- A configurable Gemini model name.
+- A GitHub Actions workflow that builds a debug APK and uploads it as an artifact.
 
 ## Build
-JDK 17, Android SDK 35 and Gradle 8.9 are used. GitHub Actions builds the debug APK on pushes to main and uploads it as the `ULTRON-debug-apk` artifact.
 
-## Open-source components
-- [openWakeWord Android](https://github.com/msnilsen/openwakeword-android): Apache-2.0 code. Pretrained models have separate terms; upstream documents CC BY-NC-SA 4.0 for its included pretrained models. Dependency is included for integration evaluation, but continuous listening is not enabled in this first build.
-- AndroidX and Material Components retain their upstream licences.
+Every push to `main` and every pull request runs the Android build workflow. When the workflow succeeds, open the run in **Actions → ULTRON Android CI → Artifacts** and download `ULTRON-debug-apk`.
 
-## Current limitations
-- Tap-to-speak works while the app is open.
-- The wake-word service is a safe placeholder; it does not continuously record audio yet.
-- Phone calls, messages and control of other apps are not silently performed.
-- Gemini requires internet and a valid API key. Model availability can change; choose a model enabled for your API key.
-- This is a debug APK, not a signed Play Store release.
+## Setup on the phone
 
-## Privacy
-Microphone permission is requested for speech input. Android's speech recognition service handles recognition; the app sends recognised text to Gemini, not a raw audio recording. Keep your API key private.
+1. Install the APK.
+2. Grant microphone permission when prompted.
+3. Open **AI Settings**, enter your Gemini API key and a model name supported by your Google AI Studio account.
+4. Tap **TAP TO SPEAK** and speak.
+
+The API key is stored locally using AndroidX encrypted preferences. Speech recognition may use the speech service configured on the device; it is not guaranteed to work offline.
+
+## Important feature status
+
+**Always-on wake word is not implemented yet.** The current `WakeWordService` is deliberately a safe placeholder and does not continuously record audio or detect “Hey ULTRON”. Do not treat background wake-word operation as available until a real on-device wake-word engine and a compatible model are integrated and tested on target Android devices.
+
+This is an early development build, not a release-ready assistant. App launching, reminders, notification reading, persistent memory, and other phone-control skills are not yet implemented.
+
+## Privacy and safety
+
+- Keep your Gemini API key private. Do not commit it to this repository.
+- Microphone use requires Android runtime permission.
+- Network requests send the spoken text to Google's Gemini API when you use the AI response feature.
