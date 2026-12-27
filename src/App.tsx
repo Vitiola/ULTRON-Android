@@ -1,29 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Clock,
+  ExternalLink,
+  History,
+  Keyboard,
   Mic,
-  Pause,
+  Moon,
+  NotebookPen,
+  Power,
   Radio,
   Send,
   Settings,
-  Trash2,
-  ExternalLink,
   VolumeX,
-  Clock,
-  AlarmClock,
+  X,
 } from 'lucide-react';
 import type {
   ActiveAlarm,
+  ActiveDrawer,
   ActiveTimer,
   AssistantSettings,
-  AssistantStatus,
+  AssistantStatusLabel,
   SavedNote,
   TranscriptAction,
   TranscriptEntry,
+  UltronMode,
 } from './types';
-import { formatClock12, formatRemaining, parseLocalCommand } from './utils/commands';
+import { formatClock12, parseLocalCommand } from './utils/commands';
 import { playAlertChime } from './utils/audio';
 import { useSpeech } from './hooks/useSpeech';
+import { UltronViewport } from './components/UltronViewport';
 import { SettingsModal } from './components/SettingsModal';
+import { SideDrawer } from './components/SideDrawer';
 
 const STORAGE_KEYS = {
   notes: 'ultron_notes_v1',
@@ -36,6 +43,30 @@ const DEFAULT_SETTINGS: AssistantSettings = {
   model: 'gemini-3.5-flash-lite',
   language: '',
   ttsEnabled: true,
+};
+
+const MODE_LABELS: Record<UltronMode, AssistantStatusLabel> = {
+  WAKE_UP: 'ACTIVATING',
+  IDLE: 'ONLINE',
+  LISTENING: 'LISTENING',
+  THINKING: 'THINKING',
+  SPEAKING: 'SPEAKING',
+  SUCCESS: 'COMPLETE',
+  WARNING: 'ALERT',
+  ERROR: 'ERROR',
+  SLEEPING: 'SLEEPING',
+};
+
+const MODE_COLORS: Record<UltronMode, string> = {
+  WAKE_UP: 'text-[#E11D38]',
+  IDLE: 'text-[#B6C0CF]',
+  LISTENING: 'text-[#22D3EE]',
+  THINKING: 'text-[#22D3EE]',
+  SPEAKING: 'text-[#FF2E4C]',
+  SUCCESS: 'text-[#22D3EE]',
+  WARNING: 'text-[#FF7034]',
+  ERROR: 'text-[#FF2E4C]',
+  SLEEPING: 'text-[#6B7280]',
 };
 
 function createId(): string {
@@ -56,7 +87,7 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
-  const [status, setStatus] = useState<AssistantStatus>('YOUR PERSONAL AI ASSISTANT');
+  const [mode, setMode] = useState<UltronMode>('WAKE_UP');
   const [settings, setSettings] = useState<AssistantSettings>(() =>
     readJson<AssistantSettings>(STORAGE_KEYS.settings, DEFAULT_SETTINGS)
   );
@@ -71,9 +102,10 @@ export default function App() {
   );
   const [transcript, setTranscript] = useState<TranscriptEntry | null>(null);
   const [history, setHistory] = useState<TranscriptEntry[]>([]);
-  const [typedInput, setTypedInput] = useState('');
-  const [noteInput, setNoteInput] = useState('');
+  const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [typedInput, setTypedInput] = useState('');
   const [wakeAlertVisible, setWakeAlertVisible] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
@@ -81,10 +113,17 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
 
   const noticeTimeoutRef = useRef<number | null>(null);
+  const transientModeTimeoutRef = useRef<number | null>(null);
+  const idleSleepTimeoutRef = useRef<number | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
   const notesRef = useRef(notes);
   notesRef.current = notes;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const wakeActiveRef = useRef(false);
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -94,14 +133,35 @@ export default function App() {
     noticeTimeoutRef.current = window.setTimeout(() => {
       setNotice(null);
       noticeTimeoutRef.current = null;
-    }, 5000);
+    }, 4500);
   }, []);
 
+  const clearTransientModeTimer = useCallback(() => {
+    if (transientModeTimeoutRef.current !== null) {
+      window.clearTimeout(transientModeTimeoutRef.current);
+      transientModeTimeoutRef.current = null;
+    }
+  }, []);
+
+  const scheduleIdleReturn = useCallback(
+    (ms: number) => {
+      clearTransientModeTimer();
+      transientModeTimeoutRef.current = window.setTimeout(() => {
+        setMode((prev) =>
+          prev === 'SUCCESS' || prev === 'WARNING' || prev === 'ERROR' ? 'IDLE' : prev
+        );
+        transientModeTimeoutRef.current = null;
+      }, ms);
+    },
+    [clearTransientModeTimer]
+  );
+
+  // Persist user data locally
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
     } catch {
-      // Ignore storage quota errors.
+      // Ignore quota errors.
     }
   }, [notes]);
 
@@ -109,7 +169,7 @@ export default function App() {
     try {
       window.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
     } catch {
-      // Ignore storage quota errors.
+      // Ignore quota errors.
     }
   }, [settings]);
 
@@ -117,7 +177,7 @@ export default function App() {
     try {
       window.localStorage.setItem(STORAGE_KEYS.timers, JSON.stringify(timers));
     } catch {
-      // Ignore storage quota errors.
+      // Ignore quota errors.
     }
   }, [timers]);
 
@@ -125,10 +185,11 @@ export default function App() {
     try {
       window.localStorage.setItem(STORAGE_KEYS.alarms, JSON.stringify(alarms));
     } catch {
-      // Ignore storage quota errors.
+      // Ignore quota errors.
     }
   }, [alarms]);
 
+  // Check server Gemini configuration
   useEffect(() => {
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
@@ -140,13 +201,31 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Gentle auto-sleep after 3 minutes of inactivity when not listening
   useEffect(() => {
+    if (idleSleepTimeoutRef.current !== null) {
+      window.clearTimeout(idleSleepTimeoutRef.current);
+      idleSleepTimeoutRef.current = null;
+    }
+    if (mode === 'IDLE' && !wakeActiveRef.current) {
+      idleSleepTimeoutRef.current = window.setTimeout(() => {
+        setMode((prev) => (prev === 'IDLE' && !wakeActiveRef.current ? 'SLEEPING' : prev));
+      }, 180_000);
+    }
     return () => {
-      if (noticeTimeoutRef.current !== null) {
-        window.clearTimeout(noticeTimeoutRef.current);
+      if (idleSleepTimeoutRef.current !== null) {
+        window.clearTimeout(idleSleepTimeoutRef.current);
+        idleSleepTimeoutRef.current = null;
       }
     };
-  }, []);
+  }, [mode]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimeoutRef.current !== null) window.clearTimeout(noticeTimeoutRef.current);
+      clearTransientModeTimer();
+    };
+  }, [clearTransientModeTimer]);
 
   const recordExchange = useCallback(
     (
@@ -164,7 +243,7 @@ export default function App() {
         action,
       };
       setTranscript(entry);
-      setHistory((prev) => [entry, ...prev].slice(0, 12));
+      setHistory((prev) => [entry, ...prev].slice(0, 24));
     },
     []
   );
@@ -176,11 +255,12 @@ export default function App() {
       const question = rawQuestion.trim();
       if (!question) return;
 
+      clearTransientModeTimer();
       setWakeAlertVisible(false);
       setTranscript({
         id: 'pending',
         userText: question,
-        assistantText: 'Thinking…',
+        assistantText: 'Processing…',
         timestamp: Date.now(),
         source: 'local',
       });
@@ -221,20 +301,32 @@ export default function App() {
           setAlarms((prev) => [alarm, ...prev]);
         }
         recordExchange(question, localResult.reply, 'local', localResult.action);
-        setStatus('READY');
+        setMode('SUCCESS');
+        scheduleIdleReturn(1800);
         speakRef.current(localResult.reply);
         return;
       }
 
-      setStatus('ULTRON IS THINKING');
+      setMode('THINKING');
       setIsSending(true);
       try {
+        // Send recent turns for conversational continuity
+        const context = historyRef.current
+          .filter((item) => item.source !== 'error')
+          .slice(0, 6)
+          .reverse()
+          .map((item) => ({
+            userText: item.userText,
+            assistantText: item.assistantText,
+          }));
+
         const res = await fetch('/api/ultron/ask', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             question,
             model: settingsRef.current.model,
+            history: context,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -246,44 +338,82 @@ export default function App() {
           const message = data.error || `Server returned HTTP ${res.status}.`;
           if (res.status === 503) {
             setServerConfigured(false);
-            setStatus('API KEY REQUIRED');
+            setMode('WARNING');
           } else {
-            setStatus('CONNECTION ERROR');
+            setMode('ERROR');
           }
-          recordExchange(
-            question,
-            `Connection failed. ${message}`,
-            'error'
-          );
+          scheduleIdleReturn(3600);
+          recordExchange(question, message, 'error');
           return;
         }
 
         setServerConfigured(true);
         const answer = (data.answer ?? '').trim();
         recordExchange(question, answer, 'gemini');
-        setStatus('READY');
-        speakRef.current(answer);
+        if (settingsRef.current.ttsEnabled) {
+          speakRef.current(answer);
+        } else {
+          setMode('SUCCESS');
+          scheduleIdleReturn(1600);
+        }
       } catch (err) {
-        const detail = err instanceof Error ? err.message : 'Unknown error';
-        setStatus('CONNECTION ERROR');
-        recordExchange(
-          question,
-          `Connection failed. Check internet and server availability. ${detail}`,
-          'error'
-        );
+        const detail = err instanceof Error ? err.message : 'Network error';
+        setMode('ERROR');
+        scheduleIdleReturn(3600);
+        recordExchange(question, `Connection failed. ${detail}`, 'error');
       } finally {
         setIsSending(false);
       }
     },
-    [recordExchange]
+    [clearTransientModeTimer, recordExchange, scheduleIdleReturn]
+  );
+
+  const handleListeningChange = useCallback(
+    (listening: boolean) => {
+      if (listening) {
+        clearTransientModeTimer();
+        setMode('LISTENING');
+      } else {
+        setMode((prev) => (prev === 'LISTENING' ? 'IDLE' : prev));
+      }
+    },
+    [clearTransientModeTimer]
+  );
+
+  const handleSpeakingChange = useCallback(
+    (speaking: boolean) => {
+      if (speaking) {
+        clearTransientModeTimer();
+        setMode('SPEAKING');
+      } else {
+        setMode((prev) => (prev === 'SPEAKING' ? 'IDLE' : prev));
+      }
+    },
+    [clearTransientModeTimer]
   );
 
   const handleWakeDetected = useCallback(() => {
     playAlertChime('wake');
     setWakeAlertVisible(true);
-    setStatus('READY');
-    showNotice('ULTRON heard you. Tap the alert banner to speak your command.');
+    setMode('WAKE_UP');
+    showNotice('Wake phrase detected. Tap the prompt to speak your command.');
   }, [showNotice]);
+
+  const handleWakeActiveChange = useCallback((active: boolean) => {
+    wakeActiveRef.current = active;
+    if (active) {
+      setMode((prev) => (prev === 'SLEEPING' ? 'IDLE' : prev));
+    }
+  }, []);
+
+  const handleSpeechError = useCallback(
+    (message: string) => {
+      setMode('WARNING');
+      scheduleIdleReturn(2800);
+      showNotice(message);
+    },
+    [scheduleIdleReturn, showNotice]
+  );
 
   const speech = useSpeech({
     language: settings.language,
@@ -291,10 +421,11 @@ export default function App() {
     onCommandTranscript: (text) => {
       void askUltron(text);
     },
-    onStatusChange: (nextStatus) => {
-      setStatus(nextStatus);
-    },
+    onListeningChange: handleListeningChange,
+    onSpeakingChange: handleSpeakingChange,
     onWakeDetected: handleWakeDetected,
+    onWakeActiveChange: handleWakeActiveChange,
+    onSpeechError: handleSpeechError,
     onNotice: showNotice,
   });
 
@@ -302,10 +433,9 @@ export default function App() {
     speakRef.current = speech.speak;
   }, [speech.speak]);
 
-  // Tick active timers and alarms every second.
+  // Tick active timers and alarms every second
   useEffect(() => {
-    const hasPending =
-      timers.some((t) => !t.fired) || alarms.some((a) => !a.fired);
+    const hasPending = timers.some((t) => !t.fired) || alarms.some((a) => !a.fired);
     if (!hasPending) return;
 
     const interval = window.setInterval(() => {
@@ -318,6 +448,8 @@ export default function App() {
           if (!t.fired && current >= t.endsAt) {
             changed = true;
             playAlertChime('timer');
+            setMode('WARNING');
+            scheduleIdleReturn(4000);
             showNotice(`${t.label} finished.`);
             speakRef.current(`${t.label} finished.`);
             return { ...t, fired: true };
@@ -334,6 +466,8 @@ export default function App() {
             changed = true;
             playAlertChime('timer');
             const label = formatClock12(a.hour, a.minute);
+            setMode('WARNING');
+            scheduleIdleReturn(4500);
             showNotice(`Alarm reached: ${label}`);
             speakRef.current(`It is ${label}. Your ULTRON alarm is ringing.`);
             return { ...a, fired: true };
@@ -345,16 +479,42 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [timers, alarms, showNotice]);
+  }, [timers, alarms, scheduleIdleReturn, showNotice]);
 
-  const handleSaveSettings = useCallback(
-    (next: AssistantSettings) => {
-      setSettings(next);
-      setSettingsOpen(false);
-      showNotice('Settings saved in this browser.');
-    },
-    [showNotice]
-  );
+  useEffect(() => {
+    if (keyboardOpen) {
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    }
+  }, [keyboardOpen]);
+
+  const handleToggleMic = useCallback(() => {
+    if (mode === 'SLEEPING') {
+      setMode('WAKE_UP');
+    }
+    if (speech.isListeningCommand) {
+      speech.stopCommandListening();
+      setMode('IDLE');
+    } else {
+      setWakeAlertVisible(false);
+      speech.startCommandListening();
+    }
+  }, [mode, speech]);
+
+  const handleToggleSleep = useCallback(() => {
+    clearTransientModeTimer();
+    if (mode === 'SLEEPING') {
+      setMode('WAKE_UP');
+    } else {
+      speech.stopCommandListening();
+      speech.stopSpeechOutput();
+      if (speech.isWakeActive) speech.disableWakeListening();
+      setMode('SLEEPING');
+    }
+  }, [clearTransientModeTimer, mode, speech]);
+
+  const handleWakeComplete = useCallback(() => {
+    setMode((prev) => (prev === 'WAKE_UP' ? 'IDLE' : prev));
+  }, []);
 
   const handleSubmitTyped = useCallback(
     (e: React.FormEvent) => {
@@ -362,413 +522,367 @@ export default function App() {
       const value = typedInput.trim();
       if (!value || isSending) return;
       setTypedInput('');
+      setKeyboardOpen(false);
       void askUltron(value);
     },
     [typedInput, isSending, askUltron]
   );
 
-  const handleAddNote = useCallback(
-    (e: React.FormEvent) => {
-      e.preventDefault();
-      const text = noteInput.trim();
-      if (!text) return;
-      setNotes((prev) => [{ id: createId(), text, createdAt: Date.now() }, ...prev]);
-      setNoteInput('');
-      showNotice('Note saved in this browser.');
+  const handleSaveSettings = useCallback(
+    (next: AssistantSettings) => {
+      setSettings(next);
+      setSettingsOpen(false);
+      showNotice('Settings saved.');
     },
-    [noteInput, showNotice]
+    [showNotice]
   );
 
-  const handleDeleteNote = useCallback((id: string) => {
-    setNotes((prev) => prev.filter((n) => n.id !== id));
-  }, []);
-
-  const handleDeleteTimer = useCallback((id: string) => {
-    setTimers((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const handleDeleteAlarm = useCallback((id: string) => {
-    setAlarms((prev) => prev.filter((a) => a.id !== id));
-  }, []);
-
-  const quickCommands = useMemo(
-    () => [
-      'What time is it?',
-      "Today's date",
-      'Set a timer for 5 minutes',
-      'What do you remember?',
-    ],
-    []
+  const handleAddNote = useCallback(
+    (text: string) => {
+      setNotes((prev) => [{ id: createId(), text, createdAt: Date.now() }, ...prev]);
+      showNotice('Memory saved.');
+    },
+    [showNotice]
   );
 
-  const activeTimersCount = timers.filter((t) => !t.fired).length;
-  const activeAlarmsCount = alarms.filter((a) => !a.fired).length;
+  const handleCreateTimer = useCallback(
+    (minutes: number) => {
+      setTimers((prev) => [
+        {
+          id: createId(),
+          label: `ULTRON timer (${minutes} ${minutes === 1 ? 'min' : 'mins'})`,
+          endsAt: Date.now() + minutes * 60 * 1000,
+          totalSeconds: minutes * 60,
+          fired: false,
+        },
+        ...prev,
+      ]);
+      showNotice(`Timer started for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`);
+    },
+    [showNotice]
+  );
+
+  const handleCreateAlarm = useCallback(
+    (hour: number, minute: number) => {
+      const target = new Date();
+      target.setHours(hour, minute, 0, 0);
+      if (target.getTime() <= Date.now()) {
+        target.setDate(target.getDate() + 1);
+      }
+      setAlarms((prev) => [
+        {
+          id: createId(),
+          label: 'ULTRON alarm',
+          hour,
+          minute,
+          targetTimestamp: target.getTime(),
+          fired: false,
+        },
+        ...prev,
+      ]);
+      showNotice(`Alarm set for ${formatClock12(hour, minute)}.`);
+    },
+    [showNotice]
+  );
+
+  const activeTaskCount =
+    timers.filter((t) => !t.fired).length + alarms.filter((a) => !a.fired).length;
 
   return (
-    <div className="min-h-dvh bg-[#080D18] text-[#EAF2FF]">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
-        {/* Header / Brand identity faithful to original ULTRON */}
-        <header className="flex flex-col items-center gap-2 text-center">
-          <h1 className="font-display text-3xl font-semibold tracking-[0.22em] text-[#00E5FF] sm:text-4xl">
-            U L T R O N
-          </h1>
-          <p className="text-xs font-medium tracking-[0.12em] text-[#91A4BD]">
-            {status}
-          </p>
-        </header>
-
-        {/* Wake hand-off banner */}
-        {wakeAlertVisible && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#00E5FF]/50 bg-[#00E5FF]/10 px-4 py-3">
-            <span className="text-sm font-medium text-[#EAF2FF]">
-              ULTRON heard you. Ready to listen for your command.
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setWakeAlertVisible(false);
-                  speech.startCommandListening();
-                }}
-                className="min-h-[40px] rounded-lg bg-[#00D4E8] px-4 py-2 text-xs font-semibold text-[#06111D] transition-colors hover:bg-[#00E5FF] whitespace-nowrap shrink-0"
-              >
-                Speak command
-              </button>
-              <button
-                type="button"
-                onClick={() => setWakeAlertVisible(false)}
-                className="min-h-[40px] rounded-lg px-3 py-2 text-xs font-medium text-[#91A4BD] transition-colors hover:text-[#EAF2FF] whitespace-nowrap shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Toast / feedback notice */}
-        {notice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-xl border border-[#91A4BD]/25 bg-[#111C2E] px-4 py-3 text-center text-sm text-[#EAF2FF]"
-          >
-            {notice}
-          </div>
-        )}
-
-        {/* Main responsive layout */}
-        <main className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-          {/* Primary assistant column */}
-          <section className="flex flex-col gap-4 lg:col-span-7">
-            {/* Core 4 action buttons preserved from MainActivity.kt */}
-            <div className="grid grid-cols-1 gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  if (speech.isListeningCommand) {
-                    speech.stopCommandListening();
-                    setStatus('READY');
-                  } else {
-                    speech.startCommandListening();
-                  }
-                }}
-                className="flex min-h-[64px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#00D4E8] px-5 py-3 text-sm font-semibold tracking-wide text-[#06111D] transition-colors hover:bg-[#00E5FF] active:scale-[0.99] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00E5FF]"
-              >
-                <Mic className="h-5 w-5 shrink-0" />
-                <span>{speech.isListeningCommand ? 'STOP LISTENING' : 'TAP TO SPEAK'}</span>
-              </button>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => void speech.enableWakeListening()}
-                  disabled={speech.isWakeActive}
-                  className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#00D4E8] px-4 py-3 text-sm font-semibold text-[#06111D] transition-colors hover:bg-[#00E5FF] disabled:cursor-default disabled:bg-[#00E5FF]/25 disabled:text-[#00E5FF] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00E5FF]"
-                >
-                  <Radio className="h-4 w-4 shrink-0" />
-                  <span>{speech.isWakeActive ? 'LISTENING FOR WAKE' : 'ENABLE “HEY ULTRON”'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={speech.disableWakeListening}
-                  disabled={!speech.isWakeActive}
-                  className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#00D4E8] px-4 py-3 text-sm font-semibold text-[#06111D] transition-colors hover:bg-[#00E5FF] disabled:cursor-default disabled:bg-[#111C2E] disabled:text-[#91A4BD] disabled:border disabled:border-[#91A4BD]/20 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00E5FF]"
-                >
-                  <Pause className="h-4 w-4 shrink-0" />
-                  <span>STOP BACKGROUND LISTENING</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#00D4E8] px-4 py-3 text-sm font-semibold text-[#06111D] transition-colors hover:bg-[#00E5FF] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00E5FF]"
-                >
-                  <Settings className="h-4 w-4 shrink-0" />
-                  <span>AI SETTINGS</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={speech.stopSpeechOutput}
-                  disabled={!speech.isTtsSupported}
-                  className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border border-[#91A4BD]/25 bg-[#111C2E] px-4 py-3 text-sm font-medium text-[#EAF2FF] transition-colors hover:bg-[#16243B] disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#00E5FF]"
-                >
-                  <VolumeX className="h-4 w-4 shrink-0" />
-                  <span>Stop speaking</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Live interim transcript when microphone is active */}
-            {speech.interimText && (
-              <div className="rounded-xl border border-[#00E5FF]/30 bg-[#111C2E]/80 px-4 py-3 text-sm text-[#91A4BD]">
-                Hearing: <span className="text-[#EAF2FF]">{speech.interimText}</span>
-              </div>
-            )}
-
-            {/* Main Transcript box matching MainActivity.kt */}
-            <div className="rounded-xl border border-[#91A4BD]/15 bg-[#111C2E] p-5 sm:p-6">
-              {transcript ? (
-                <div className="space-y-4">
-                  <div>
-                    <p className="text-xs font-medium text-[#91A4BD]">You</p>
-                    <p className="mt-1 text-base leading-relaxed text-[#EAF2FF]">
-                      {transcript.userText}
-                    </p>
-                  </div>
-                  <div className="border-t border-[#91A4BD]/15 pt-4">
-                    <p className="text-xs font-medium text-[#00E5FF]">ULTRON</p>
-                    <p className="mt-1 whitespace-pre-wrap text-base leading-relaxed text-[#EAF2FF]">
-                      {transcript.assistantText}
-                    </p>
-                    {transcript.action && (
-                      <a
-                        href={transcript.action.href}
-                        target={transcript.action.external ? '_blank' : undefined}
-                        rel={transcript.action.external ? 'noopener noreferrer' : undefined}
-                        className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#00D4E8] px-4 py-2 text-sm font-semibold text-[#06111D] transition-colors hover:bg-[#00E5FF] whitespace-nowrap"
-                      >
-                        <span>{transcript.action.label}</span>
-                        {transcript.action.external && <ExternalLink className="h-4 w-4" />}
-                      </a>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <p className="text-base leading-relaxed text-[#EAF2FF]">
-                  Hello. I am ULTRON. Tap to speak or type a command below to ask me anything.
-                </p>
-              )}
-            </div>
-
-            {/* Keyboard input fallback for desktop / browsers without speech recognition */}
-            <form onSubmit={handleSubmitTyped} className="flex items-center gap-2">
-              <label htmlFor="ultron-command-input" className="sr-only">
-                Ask ULTRON or type a command
-              </label>
-              <input
-                id="ultron-command-input"
-                type="text"
-                value={typedInput}
-                onChange={(e) => setTypedInput(e.target.value)}
-                placeholder="Type a command or ask ULTRON…"
-                className="min-h-[48px] flex-1 rounded-xl border border-[#91A4BD]/20 bg-[#111C2E] px-4 py-3 text-sm text-[#EAF2FF] placeholder:text-[#91A4BD]/70 focus-visible:outline-2 focus-visible:outline-[#00E5FF]"
-              />
-              <button
-                type="submit"
-                disabled={isSending || !typedInput.trim()}
-                aria-label="Send command"
-                className="flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl bg-[#00D4E8] px-4 text-[#06111D] transition-colors hover:bg-[#00E5FF] disabled:cursor-not-allowed disabled:bg-[#111C2E] disabled:text-[#91A4BD] focus-visible:outline-2 focus-visible:outline-[#00E5FF]"
-              >
-                <Send className="h-4 w-4" />
-              </button>
-            </form>
-
-            {/* Quick command triggers */}
-            <div className="flex flex-wrap gap-2">
-              {quickCommands.map((cmd) => (
-                <button
-                  key={cmd}
-                  type="button"
-                  onClick={() => void askUltron(cmd)}
-                  disabled={isSending}
-                  className="min-h-[40px] rounded-lg border border-[#91A4BD]/20 bg-[#111C2E]/70 px-3 py-2 text-xs font-medium text-[#91A4BD] transition-colors hover:border-[#00E5FF]/50 hover:text-[#EAF2FF] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#00E5FF]"
-                >
-                  {cmd}
-                </button>
-              ))}
-            </div>
-
-            {/* Limitation / privacy note faithfully ported from MainActivity.kt */}
-            <p className="px-1 text-xs leading-relaxed text-[#91A4BD]">
-              Background voice activation uses browser speech recognition and watches for “Hey
-              ULTRON” (including Hindi variants) while this tab remains open. Availability depends
-              on your browser and microphone permissions. Voice text is sent to Gemini only when
-              using the AI response path. Calls and messages are never sent automatically.
-            </p>
-          </section>
-
-          {/* Secondary column: Notes, active timers/alarms, recent transcript */}
-          <aside className="flex flex-col gap-5 lg:col-span-5">
-            {/* Active timers & alarms */}
-            {(timers.length > 0 || alarms.length > 0) && (
-              <section className="rounded-xl border border-[#91A4BD]/15 bg-[#111C2E] p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-display text-sm font-semibold text-[#EAF2FF]">
-                    Timers and alarms
-                  </h2>
-                  <span className="text-xs text-[#91A4BD] tabular-nums">
-                    {activeTimersCount + activeAlarmsCount} active
-                  </span>
-                </div>
-                <ul className="divide-y divide-[#91A4BD]/10">
-                  {timers.map((timer) => {
-                    const remaining = timer.endsAt - now;
-                    return (
-                      <li key={timer.id} className="flex items-center justify-between gap-3 py-3">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <Clock className="h-4 w-4 shrink-0 text-[#00E5FF]" />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm text-[#EAF2FF]">{timer.label}</p>
-                            <p className="font-mono text-xs text-[#91A4BD] tabular-nums">
-                              {timer.fired ? 'Finished' : formatRemaining(remaining)}
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTimer(timer.id)}
-                          aria-label={`Remove ${timer.label}`}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-[#91A4BD] transition-colors hover:bg-[#1A2A44] hover:text-[#EAF2FF]"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </li>
-                    );
-                  })}
-                  {alarms.map((alarm) => (
-                    <li key={alarm.id} className="flex items-center justify-between gap-3 py-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <AlarmClock className="h-4 w-4 shrink-0 text-[#00E5FF]" />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm text-[#EAF2FF]">{alarm.label}</p>
-                          <p className="font-mono text-xs text-[#91A4BD] tabular-nums">
-                            {formatClock12(alarm.hour, alarm.minute)}
-                            {alarm.fired ? ' · Ringing' : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAlarm(alarm.id)}
-                        aria-label={`Remove alarm for ${formatClock12(alarm.hour, alarm.minute)}`}
-                        className="flex h-10 w-10 items-center justify-center rounded-lg text-[#91A4BD] transition-colors hover:bg-[#1A2A44] hover:text-[#EAF2FF]"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {/* Private local notes */}
-            <section className="rounded-xl border border-[#91A4BD]/15 bg-[#111C2E] p-5">
-              <div className="mb-3 flex items-baseline justify-between gap-2">
-                <h2 className="font-display text-sm font-semibold text-[#EAF2FF]">Saved notes</h2>
-                <span className="text-xs text-[#91A4BD] tabular-nums">
-                  {notes.length} {notes.length === 1 ? 'note' : 'notes'} · Local
-                </span>
-              </div>
-
-              <form onSubmit={handleAddNote} className="mb-4 flex items-center gap-2">
-                <label htmlFor="ultron-note-input" className="sr-only">
-                  Add a private note
-                </label>
-                <input
-                  id="ultron-note-input"
-                  type="text"
-                  value={noteInput}
-                  onChange={(e) => setNoteInput(e.target.value)}
-                  placeholder="Save a note or say “remember that …”"
-                  className="min-h-[42px] flex-1 rounded-lg border border-[#91A4BD]/20 bg-[#080D18] px-3 py-2 text-sm text-[#EAF2FF] placeholder:text-[#91A4BD]/70 focus-visible:outline-2 focus-visible:outline-[#00E5FF]"
-                />
-                <button
-                  type="submit"
-                  disabled={!noteInput.trim()}
-                  className="min-h-[42px] rounded-lg bg-[#00D4E8] px-4 py-2 text-xs font-semibold text-[#06111D] transition-colors hover:bg-[#00E5FF] disabled:bg-[#1A2A44] disabled:text-[#91A4BD] whitespace-nowrap shrink-0"
-                >
-                  Save
-                </button>
-              </form>
-
-              {notes.length === 0 ? (
-                <p className="text-sm text-[#91A4BD]">
-                  You have no saved notes yet.
-                </p>
-              ) : (
-                <ul className="divide-y divide-[#91A4BD]/10">
-                  {notes.map((note) => (
-                    <li key={note.id} className="flex items-start justify-between gap-3 py-2.5">
-                      <p className="text-sm leading-relaxed text-[#EAF2FF]">{note.text}</p>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteNote(note.id)}
-                        aria-label="Delete note"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#91A4BD] transition-colors hover:bg-[#1A2A44] hover:text-[#EAF2FF]"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            {/* Recent conversation */}
-            {history.length > 1 && (
-              <section className="rounded-xl border border-[#91A4BD]/15 bg-[#111C2E] p-5">
-                <div className="mb-3 flex items-baseline justify-between gap-2">
-                  <h2 className="font-display text-sm font-semibold text-[#EAF2FF]">
-                    Recent exchanges
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setHistory([])}
-                    className="text-xs font-medium text-[#91A4BD] transition-colors hover:text-[#EAF2FF]"
-                  >
-                    Clear
-                  </button>
-                </div>
-                <ul className="divide-y divide-[#91A4BD]/10">
-                  {history.slice(1, 5).map((item) => (
-                    <li key={item.id} className="space-y-1 py-3">
-                      <p className="text-xs font-medium text-[#91A4BD]">{item.userText}</p>
-                      <p className="line-clamp-2 text-sm text-[#EAF2FF]">{item.assistantText}</p>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {/* Concise supported commands reference */}
-            <section className="px-1 text-xs leading-relaxed text-[#91A4BD]">
-              <p className="font-medium text-[#EAF2FF]">Supported commands</p>
-              <p className="mt-1.5">
-                Time and date · Web search (“google …”) · Navigation (“navigate to …”) · Phone
-                dialer · Timers (“set a timer for 5 minutes”) · Alarms (“set an alarm for 7 AM”) ·
-                Notes (“remember that …”, “what do you remember?”) · SMS draft (“text … saying …”)
-              </p>
-              <p className="mt-2 font-mono text-[11px] text-[#91A4BD]">
-                Model: {settings.model}
-              </p>
-            </section>
-          </aside>
-        </main>
+    <div className="relative h-dvh w-full overflow-hidden bg-[#050608] text-[#EEF1F5]">
+      {/* Full-viewport real-time 3D Black Chrome ULTRON stage */}
+      <div className="absolute inset-0">
+        <UltronViewport
+          mode={mode}
+          audioLevelRef={speech.audioLevelRef}
+          speechPulseRef={speech.speechPulseRef}
+          onWakeComplete={handleWakeComplete}
+        />
       </div>
+
+      {/* Subtle bottom vignette legibility gradient so text stays sharp without boxing the face */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-10 h-64 bg-gradient-to-t from-[#030406] via-[#030406]/80 to-transparent"
+      />
+
+      {/* Minimal Top Bar */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-4 px-5 pt-5 sm:px-8 sm:pt-6">
+        <span className="pointer-events-auto font-display text-sm font-semibold tracking-[0.28em] text-[#EEF1F5]/90 whitespace-nowrap shrink-0">
+          ULTRON
+        </span>
+
+        <nav className="pointer-events-auto flex items-center gap-1 sm:gap-2" aria-label="Utility navigation">
+          <button
+            type="button"
+            onClick={() => setActiveDrawer('memory')}
+            aria-label="Memory"
+            className="flex min-h-[42px] items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-[#A1AAB8] transition-colors hover:bg-white/5 hover:text-white whitespace-nowrap shrink-0"
+          >
+            <NotebookPen className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">Memory</span>
+            {notes.length > 0 && (
+              <span className="font-mono text-[11px] text-[#8B95A5] tabular-nums">
+                {notes.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveDrawer('tasks')}
+            aria-label="Tasks and timers"
+            className="flex min-h-[42px] items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-[#A1AAB8] transition-colors hover:bg-white/5 hover:text-white whitespace-nowrap shrink-0"
+          >
+            <Clock className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">Tasks</span>
+            {activeTaskCount > 0 && (
+              <span className="font-mono text-[11px] text-[#22D3EE] tabular-nums">
+                {activeTaskCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveDrawer('history')}
+            aria-label="Conversation history"
+            className="flex min-h-[42px] items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-[#A1AAB8] transition-colors hover:bg-white/5 hover:text-white whitespace-nowrap shrink-0"
+          >
+            <History className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">History</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleSleep}
+            aria-label={mode === 'SLEEPING' ? 'Wake ULTRON' : 'Put ULTRON to sleep'}
+            title={mode === 'SLEEPING' ? 'Wake ULTRON' : 'Sleep'}
+            className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg text-[#A1AAB8] transition-colors hover:bg-white/5 hover:text-white shrink-0"
+          >
+            {mode === 'SLEEPING' ? <Power className="h-4 w-4 text-[#E11D38]" /> : <Moon className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Settings"
+            title="Settings"
+            className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg text-[#A1AAB8] transition-colors hover:bg-white/5 hover:text-white shrink-0"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </nav>
+      </header>
+
+      {/* Wake phrase hand-off prompt */}
+      {wakeAlertVisible && (
+        <div className="fixed inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
+          <div className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-[#22D3EE]/45 bg-[#0A0D12]/95 px-4 py-2.5 text-sm shadow-xl">
+            <span className="text-[#EEF1F5]">ULTRON heard you.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setWakeAlertVisible(false);
+                speech.startCommandListening();
+              }}
+              className="min-h-[36px] rounded-lg bg-[#22D3EE] px-3.5 py-1.5 text-xs font-semibold text-[#041016] hover:bg-[#57E1F6] whitespace-nowrap shrink-0"
+            >
+              Speak now
+            </button>
+            <button
+              type="button"
+              onClick={() => setWakeAlertVisible(false)}
+              aria-label="Dismiss wake prompt"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8B95A5] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle transient notice */}
+      {notice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20"
+        >
+          {!wakeAlertVisible && (
+            <p className="rounded-lg border border-white/10 bg-[#0A0D12]/95 px-3.5 py-2 text-xs text-[#D5DCE6] shadow-lg">
+              {notice}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Bottom Interaction Zone: Status + Minimal Conversation + Primary Mic Dock */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center gap-3 px-4 pb-6 sm:gap-4 sm:pb-8">
+        {/* Status Indicator */}
+        <p
+          aria-live="polite"
+          className={`font-display text-xs font-medium tracking-[0.26em] ${MODE_COLORS[mode]}`}
+        >
+          {MODE_LABELS[mode]}
+          {speech.isWakeActive && mode === 'IDLE' ? ' · HEY ULTRON READY' : ''}
+        </p>
+
+        {/* Minimal Conversation Readout */}
+        {(speech.interimText || transcript) && (
+          <div className="pointer-events-auto w-full max-w-xl text-center">
+            {speech.interimText ? (
+              <p className="text-sm leading-relaxed text-[#22D3EE]">{speech.interimText}</p>
+            ) : transcript ? (
+              <div className="space-y-1.5 px-2">
+                <p className="truncate text-xs text-[#8B95A5]">{transcript.userText}</p>
+                <p className="line-clamp-3 text-sm leading-relaxed text-[#EEF1F5] sm:text-[15px]">
+                  {transcript.assistantText}
+                </p>
+                {transcript.action && (
+                  <a
+                    href={transcript.action.href}
+                    target={transcript.action.external ? '_blank' : undefined}
+                    rel={transcript.action.external ? 'noopener noreferrer' : undefined}
+                    className="mt-1 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#0A0F16]/90 px-3.5 py-1.5 text-xs font-medium text-[#22D3EE] transition-colors hover:border-[#22D3EE]/70 hover:text-white whitespace-nowrap"
+                  >
+                    <span>{transcript.action.label}</span>
+                    {transcript.action.external && <ExternalLink className="h-3.5 w-3.5" />}
+                  </a>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {/* Inline sleek keyboard command bar when toggled */}
+        {keyboardOpen && (
+          <form
+            onSubmit={handleSubmitTyped}
+            className="pointer-events-auto flex w-full max-w-lg items-center gap-2 rounded-2xl border border-white/12 bg-[#0B0E14]/95 p-1.5 pl-4 shadow-2xl"
+          >
+            <label htmlFor="ultron-typed-input" className="sr-only">
+              Type a command for ULTRON
+            </label>
+            <input
+              ref={inputRef}
+              id="ultron-typed-input"
+              type="text"
+              value={typedInput}
+              onChange={(e) => setTypedInput(e.target.value)}
+              placeholder="Ask ULTRON or give a command…"
+              className="min-h-[42px] flex-1 bg-transparent text-sm text-[#EEF1F5] placeholder:text-[#8B95A5]/70 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={isSending || !typedInput.trim()}
+              aria-label="Send message"
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E11D38] text-white transition-colors hover:bg-[#FF2E4C] disabled:bg-white/10 disabled:text-[#8B95A5]"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setKeyboardOpen(false)}
+              aria-label="Close keyboard input"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#8B95A5] hover:bg-white/5 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </form>
+        )}
+
+        {/* Primary Tactile Microphone Interaction + Minimal Flanking Controls */}
+        <div className="pointer-events-auto flex items-center justify-center gap-5 pt-1 sm:gap-7">
+          {/* Wake phrase toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              if (speech.isWakeActive) {
+                speech.disableWakeListening();
+              } else {
+                void speech.enableWakeListening();
+              }
+            }}
+            aria-label={
+              speech.isWakeActive
+                ? 'Disable Hey ULTRON wake listening'
+                : 'Enable Hey ULTRON wake listening'
+            }
+            title={
+              speech.isWakeActive ? 'Hey ULTRON active — tap to stop' : 'Enable “Hey ULTRON”'
+            }
+            className={`flex h-12 w-12 items-center justify-center rounded-full border transition-colors ${
+              speech.isWakeActive
+                ? 'border-[#22D3EE]/70 bg-[#22D3EE]/15 text-[#22D3EE]'
+                : 'border-white/12 bg-[#0C0F14]/90 text-[#A1AAB8] hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <Radio className="h-5 w-5" />
+          </button>
+
+          {/* Dominant central Microphone button */}
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            aria-label={speech.isListeningCommand ? 'Stop listening' : 'Speak to ULTRON'}
+            className={`group relative flex h-[76px] w-[76px] items-center justify-center rounded-full border transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 ${
+              speech.isListeningCommand
+                ? 'border-[#22D3EE] bg-[#0B1F27] text-[#22D3EE] shadow-[0_0_32px_rgba(34,211,238,0.35)] focus-visible:outline-[#22D3EE]'
+                : mode === 'SPEAKING'
+                  ? 'border-[#FF2E4C] bg-[#24090F] text-[#FF2E4C] shadow-[0_0_30px_rgba(225,29,56,0.35)] focus-visible:outline-[#E11D38]'
+                  : 'border-[#E11D38]/75 bg-gradient-to-b from-[#1E222B] to-[#0B0D12] text-[#EEF1F5] shadow-[0_0_26px_rgba(225,29,56,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] hover:border-[#FF2E4C] focus-visible:outline-[#E11D38]'
+            }`}
+          >
+            <Mic className="h-7 w-7 transition-transform duration-150 group-hover:scale-105" />
+          </button>
+
+          {/* Keyboard / Stop Speaking toggle */}
+          {speech.isSpeaking ? (
+            <button
+              type="button"
+              onClick={speech.stopSpeechOutput}
+              aria-label="Stop speaking"
+              title="Stop speaking"
+              className="flex h-12 w-12 items-center justify-center rounded-full border border-[#E11D38]/60 bg-[#E11D38]/15 text-[#FF2E4C] transition-colors hover:bg-[#E11D38]/25"
+            >
+              <VolumeX className="h-5 w-5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setKeyboardOpen((prev) => !prev)}
+              aria-label="Type command"
+              title="Type command"
+              className={`flex h-12 w-12 items-center justify-center rounded-full border transition-colors ${
+                keyboardOpen
+                  ? 'border-white/35 bg-white/10 text-white'
+                  : 'border-white/12 bg-[#0C0F14]/90 text-[#A1AAB8] hover:border-white/25 hover:text-white'
+              }`}
+            >
+              <Keyboard className="h-5 w-5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Drawers & Settings Modal */}
+      <SideDrawer
+        activeDrawer={activeDrawer}
+        onClose={() => setActiveDrawer('none')}
+        notes={notes}
+        onAddNote={handleAddNote}
+        onDeleteNote={(id) => setNotes((prev) => prev.filter((n) => n.id !== id))}
+        timers={timers}
+        alarms={alarms}
+        now={now}
+        onCreateTimer={handleCreateTimer}
+        onDeleteTimer={(id) => setTimers((prev) => prev.filter((t) => t.id !== id))}
+        onCreateAlarm={handleCreateAlarm}
+        onDeleteAlarm={(id) => setAlarms((prev) => prev.filter((a) => a.id !== id))}
+        history={history}
+        onClearHistory={() => setHistory([])}
+      />
 
       <SettingsModal
         open={settingsOpen}

@@ -2,30 +2,32 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-display: "Outfit", system-ui, sans-serif;
   --font-sans: "DM Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
 :root {
   color-scheme: dark;
-  --ultron-bg: #080D18;
-  --ultron-surface: #111C2E;
-  --ultron-surface-hover: #16243B;
-  --ultron-accent: #00E5FF;
-  --ultron-btn: #00D4E8;
-  --ultron-btn-ink: #06111D;
-  --ultron-text: #EAF2FF;
-  --ultron-muted: #91A4BD;
-  --ultron-border: rgba(145, 164, 189, 0.16);
+  --ultron-bg: #050608;
+  --ultron-surface: #0c0f14;
+  --ultron-surface-elevated: #12161e;
+  --ultron-crimson: #e11d38;
+  --ultron-crimson-bright: #ff2e4c;
+  --ultron-cyan: #22d3ee;
+  --ultron-text: #eef1f5;
+  --ultron-muted: #8b95a5;
+  --ultron-border: rgba(255, 255, 255, 0.09);
 }
 
 html,
-body {
+body,
+#root {
   background-color: var(--ultron-bg);
   color: var(--ultron-text);
   font-family: var(--font-sans);
   min-height: 100dvh;
+  margin: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

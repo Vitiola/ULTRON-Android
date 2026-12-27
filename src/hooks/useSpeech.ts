@@ -29,7 +29,6 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   maxAlternatives: number;
   onstart: (() => void) | null;
-  onaudiostart: (() => void) | null;
   onspeechstart: (() => void) | null;
   onspeechend: (() => void) | null;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
@@ -55,17 +54,11 @@ interface UseSpeechOptions {
   language: string;
   ttsEnabled: boolean;
   onCommandTranscript: (text: string) => void;
-  onStatusChange: (
-    status:
-      | 'LISTENING…'
-      | 'HEARING YOU…'
-      | 'THINKING…'
-      | 'READY'
-      | 'HEY ULTRON ACTIVATION STARTING'
-      | 'LISTENING FOR “HEY ULTRON”'
-      | 'BACKGROUND LISTENING STOPPED'
-  ) => void;
+  onListeningChange: (listening: boolean, hearingSpeech: boolean) => void;
+  onSpeakingChange: (speaking: boolean) => void;
   onWakeDetected: () => void;
+  onWakeActiveChange: (active: boolean) => void;
+  onSpeechError: (message: string) => void;
   onNotice: (message: string) => void;
 }
 
@@ -73,8 +66,11 @@ export function useSpeech({
   language,
   ttsEnabled,
   onCommandTranscript,
-  onStatusChange,
+  onListeningChange,
+  onSpeakingChange,
   onWakeDetected,
+  onWakeActiveChange,
+  onSpeechError,
   onNotice,
 }: UseSpeechOptions) {
   const isRecognitionSupported = typeof window !== 'undefined' && getSpeechRecognitionCtor() !== null;
@@ -82,7 +78,12 @@ export function useSpeech({
 
   const [isListeningCommand, setIsListeningCommand] = useState(false);
   const [isWakeActive, setIsWakeActive] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [interimText, setInterimText] = useState('');
+
+  // Mutable live refs read directly inside the 3D render loop (zero React re-renders per frame!)
+  const audioLevelRef = useRef<number>(0);
+  const speechPulseRef = useRef<number>(0);
 
   const commandRecRef = useRef<SpeechRecognitionLike | null>(null);
   const wakeRecRef = useRef<SpeechRecognitionLike | null>(null);
@@ -90,10 +91,18 @@ export function useSpeech({
   const handingOffRef = useRef(false);
   const restartTimerRef = useRef<number | null>(null);
 
+  // Live microphone audio meter resources
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micCtxRef = useRef<AudioContext | null>(null);
+  const micRafRef = useRef<number>(0);
+
   const callbacksRef = useRef({
     onCommandTranscript,
-    onStatusChange,
+    onListeningChange,
+    onSpeakingChange,
     onWakeDetected,
+    onWakeActiveChange,
+    onSpeechError,
     onNotice,
     language,
     ttsEnabled,
@@ -102,13 +111,83 @@ export function useSpeech({
   useEffect(() => {
     callbacksRef.current = {
       onCommandTranscript,
-      onStatusChange,
+      onListeningChange,
+      onSpeakingChange,
       onWakeDetected,
+      onWakeActiveChange,
+      onSpeechError,
       onNotice,
       language,
       ttsEnabled,
     };
-  }, [onCommandTranscript, onStatusChange, onWakeDetected, onNotice, language, ttsEnabled]);
+  }, [
+    onCommandTranscript,
+    onListeningChange,
+    onSpeakingChange,
+    onWakeDetected,
+    onWakeActiveChange,
+    onSpeechError,
+    onNotice,
+    language,
+    ttsEnabled,
+  ]);
+
+  const stopMicMeter = useCallback(() => {
+    if (micRafRef.current) {
+      window.cancelAnimationFrame(micRafRef.current);
+      micRafRef.current = 0;
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = null;
+    }
+    if (micCtxRef.current) {
+      micCtxRef.current.close().catch(() => {});
+      micCtxRef.current = null;
+    }
+    audioLevelRef.current = 0;
+  }, []);
+
+  const startMicMeter = useCallback(async () => {
+    stopMicMeter();
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.65;
+      source.connect(analyser);
+
+      micStreamRef.current = stream;
+      micCtxRef.current = ctx;
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const sample = () => {
+        if (!micCtxRef.current) return;
+        analyser.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i++) {
+          const norm = (data[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        audioLevelRef.current = Math.min(1, rms * 4.5);
+        micRafRef.current = window.requestAnimationFrame(sample);
+      };
+      micRafRef.current = window.requestAnimationFrame(sample);
+    } catch {
+      // Optional audio meter; speech recognition itself handles permission feedback.
+    }
+  }, [stopMicMeter]);
 
   const speak = useCallback((text: string) => {
     if (!callbacksRef.current.ttsEnabled) return;
@@ -117,9 +196,32 @@ export function useSpeech({
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = callbacksRef.current.language || navigator.language || 'en-US';
+      utterance.rate = 0.98;
+      utterance.pitch = 0.92;
+
+      utterance.onstart = () => {
+        setIsSpeaking(true);
+        speechPulseRef.current = 1.0;
+        callbacksRef.current.onSpeakingChange(true);
+      };
+      utterance.onboundary = () => {
+        speechPulseRef.current = 0.85 + Math.random() * 0.25;
+      };
+      utterance.onend = () => {
+        setIsSpeaking(false);
+        speechPulseRef.current = 0;
+        callbacksRef.current.onSpeakingChange(false);
+      };
+      utterance.onerror = () => {
+        setIsSpeaking(false);
+        speechPulseRef.current = 0;
+        callbacksRef.current.onSpeakingChange(false);
+      };
+
       window.speechSynthesis.speak(utterance);
     } catch {
-      // Ignore synthesis errors if blocked by browser policy.
+      setIsSpeaking(false);
+      callbacksRef.current.onSpeakingChange(false);
     }
   }, []);
 
@@ -131,6 +233,9 @@ export function useSpeech({
         // No-op.
       }
     }
+    setIsSpeaking(false);
+    speechPulseRef.current = 0;
+    callbacksRef.current.onSpeakingChange(false);
   }, []);
 
   const clearRestartTimer = useCallback(() => {
@@ -141,11 +246,12 @@ export function useSpeech({
   }, []);
 
   const stopWakeListeningInternal = useCallback(
-    (updateStatus: boolean) => {
+    (notify: boolean) => {
       wakeActiveRef.current = false;
       handingOffRef.current = true;
       clearRestartTimer();
       setIsWakeActive(false);
+      callbacksRef.current.onWakeActiveChange(false);
       if (wakeRecRef.current) {
         const rec = wakeRecRef.current;
         wakeRecRef.current = null;
@@ -158,14 +264,15 @@ export function useSpeech({
           // No-op.
         }
       }
-      if (updateStatus) {
-        callbacksRef.current.onStatusChange('BACKGROUND LISTENING STOPPED');
+      if (notify) {
+        callbacksRef.current.onNotice('Background wake-word listening stopped.');
       }
     },
     [clearRestartTimer]
   );
 
   const stopCommandListening = useCallback(() => {
+    stopMicMeter();
     if (commandRecRef.current) {
       const rec = commandRecRef.current;
       commandRecRef.current = null;
@@ -180,13 +287,14 @@ export function useSpeech({
     }
     setIsListeningCommand(false);
     setInterimText('');
-  }, []);
+    callbacksRef.current.onListeningChange(false, false);
+  }, [stopMicMeter]);
 
   const startCommandListening = useCallback(() => {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       callbacksRef.current.onNotice(
-        'Speech recognition is unavailable in this browser. Type your command below instead.'
+        'Speech recognition is unavailable in this browser. Use the keyboard input instead.'
       );
       return;
     }
@@ -209,13 +317,15 @@ export function useSpeech({
       rec.onstart = () => {
         setIsListeningCommand(true);
         setInterimText('');
-        callbacksRef.current.onStatusChange('LISTENING…');
+        callbacksRef.current.onListeningChange(true, false);
+        void startMicMeter();
       };
       rec.onspeechstart = () => {
-        callbacksRef.current.onStatusChange('HEARING YOU…');
+        callbacksRef.current.onListeningChange(true, true);
       };
       rec.onspeechend = () => {
-        callbacksRef.current.onStatusChange('THINKING…');
+        stopMicMeter();
+        callbacksRef.current.onListeningChange(false, false);
       };
       rec.onresult = (event) => {
         let finalTranscript = '';
@@ -234,48 +344,53 @@ export function useSpeech({
         }
         if (finalTranscript.trim()) {
           gotFinal = true;
+          stopMicMeter();
           setInterimText('');
           setIsListeningCommand(false);
           commandRecRef.current = null;
+          callbacksRef.current.onListeningChange(false, false);
           callbacksRef.current.onCommandTranscript(finalTranscript.trim());
         }
       };
       rec.onerror = (event) => {
+        stopMicMeter();
         commandRecRef.current = null;
         setIsListeningCommand(false);
         setInterimText('');
-        callbacksRef.current.onStatusChange('READY');
+        callbacksRef.current.onListeningChange(false, false);
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          callbacksRef.current.onNotice(
-            'Microphone permission was denied. Allow microphone access and try again.'
+          callbacksRef.current.onSpeechError(
+            'Microphone permission was denied. Allow access and try again.'
           );
-        } else if (event.error !== 'aborted') {
-          callbacksRef.current.onNotice('Voice input stopped. Try again.');
+        } else if (event.error !== 'aborted' && event.error !== 'no-speech') {
+          callbacksRef.current.onSpeechError('Voice input stopped. Please try again.');
         }
       };
       rec.onend = () => {
+        stopMicMeter();
         commandRecRef.current = null;
         setIsListeningCommand(false);
         setInterimText('');
         if (!gotFinal) {
-          callbacksRef.current.onStatusChange('READY');
+          callbacksRef.current.onListeningChange(false, false);
         }
       };
 
       rec.start();
     } catch {
+      stopMicMeter();
       commandRecRef.current = null;
       setIsListeningCommand(false);
-      callbacksRef.current.onStatusChange('READY');
-      callbacksRef.current.onNotice('Could not start voice recognition. Please try again.');
+      callbacksRef.current.onListeningChange(false, false);
+      callbacksRef.current.onSpeechError('Could not start voice recognition.');
     }
-  }, [stopCommandListening, stopSpeechOutput, stopWakeListeningInternal]);
+  }, [startMicMeter, stopCommandListening, stopMicMeter, stopSpeechOutput, stopWakeListeningInternal]);
 
   const startWakeSession = useCallback(() => {
     if (!wakeActiveRef.current || handingOffRef.current) return;
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      stopWakeListeningInternal(true);
+      stopWakeListeningInternal(false);
       callbacksRef.current.onNotice('Speech recognition is unavailable in this browser.');
       return;
     }
@@ -297,10 +412,6 @@ export function useSpeech({
       rec.interimResults = true;
       rec.maxAlternatives = 3;
 
-      rec.onstart = () => {
-        callbacksRef.current.onStatusChange('LISTENING FOR “HEY ULTRON”');
-      };
-
       rec.onresult = (event) => {
         if (!wakeActiveRef.current || handingOffRef.current) return;
         let combined = '';
@@ -315,6 +426,7 @@ export function useSpeech({
           wakeActiveRef.current = false;
           clearRestartTimer();
           setIsWakeActive(false);
+          callbacksRef.current.onWakeActiveChange(false);
           rec.onresult = null;
           rec.onerror = null;
           rec.onend = null;
@@ -341,9 +453,9 @@ export function useSpeech({
 
       rec.onerror = (event) => {
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          stopWakeListeningInternal(true);
-          callbacksRef.current.onNotice(
-            'Microphone permission was denied. Background listening could not start.'
+          stopWakeListeningInternal(false);
+          callbacksRef.current.onSpeechError(
+            'Microphone permission was denied for wake-word listening.'
           );
           return;
         }
@@ -380,7 +492,7 @@ export function useSpeech({
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       callbacksRef.current.onNotice(
-        'Continuous phrase activation requires a browser with Web Speech Recognition (such as Chrome or Edge).'
+        'Continuous wake-phrase activation requires a browser with Web Speech Recognition.'
       );
       return;
     }
@@ -399,14 +511,13 @@ export function useSpeech({
     handingOffRef.current = false;
     wakeActiveRef.current = true;
     setIsWakeActive(true);
-    callbacksRef.current.onStatusChange('HEY ULTRON ACTIVATION STARTING');
-    callbacksRef.current.onNotice('Background voice activation started. Keep this tab open.');
+    callbacksRef.current.onWakeActiveChange(true);
+    callbacksRef.current.onNotice('Listening for “Hey ULTRON” while this tab remains open.');
     startWakeSession();
   }, [startWakeSession, stopCommandListening, stopSpeechOutput]);
 
   const disableWakeListening = useCallback(() => {
     stopWakeListeningInternal(true);
-    callbacksRef.current.onNotice('ULTRON has stopped background listening.');
   }, [stopWakeListeningInternal]);
 
   useEffect(() => {
@@ -422,7 +533,10 @@ export function useSpeech({
     isTtsSupported,
     isListeningCommand,
     isWakeActive,
+    isSpeaking,
     interimText,
+    audioLevelRef,
+    speechPulseRef,
     startCommandListening,
     stopCommandListening,
     enableWakeListening,

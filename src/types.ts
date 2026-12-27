@@ -1,15 +1,24 @@
-export type AssistantStatus =
-  | 'YOUR PERSONAL AI ASSISTANT'
-  | 'LISTENING…'
-  | 'HEARING YOU…'
-  | 'THINKING…'
-  | 'ULTRON IS THINKING'
-  | 'HEY ULTRON ACTIVATION STARTING'
-  | 'LISTENING FOR “HEY ULTRON”'
-  | 'BACKGROUND LISTENING STOPPED'
-  | 'READY'
-  | 'API KEY REQUIRED'
-  | 'CONNECTION ERROR';
+export type UltronMode =
+  | 'WAKE_UP'
+  | 'IDLE'
+  | 'LISTENING'
+  | 'THINKING'
+  | 'SPEAKING'
+  | 'SUCCESS'
+  | 'WARNING'
+  | 'ERROR'
+  | 'SLEEPING';
+
+export type AssistantStatusLabel =
+  | 'ACTIVATING'
+  | 'ONLINE'
+  | 'LISTENING'
+  | 'THINKING'
+  | 'SPEAKING'
+  | 'COMPLETE'
+  | 'ALERT'
+  | 'ERROR'
+  | 'SLEEPING';
 
 export type GeminiModelId = 'gemini-3.5-flash-lite' | 'gemini-helium';
 
@@ -56,3 +65,5 @@ export interface AssistantSettings {
   language: string;
   ttsEnabled: boolean;
 }
+
+export type ActiveDrawer = 'none' | 'memory' | 'tasks' | 'history';

@@ -59,6 +59,7 @@ async function startServer() {
     const rawQuestion = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
     const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
     const model = ALLOWED_MODELS.has(requestedModel) ? requestedModel : DEFAULT_MODEL;
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
 
     if (!rawQuestion) {
       res.status(400).json({ error: 'Please provide a question or command.' });
@@ -77,10 +78,31 @@ async function startServer() {
       return;
     }
 
+    const contextLines: string[] = [];
+    for (const turn of rawHistory.slice(-6)) {
+      if (
+        turn &&
+        typeof turn === 'object' &&
+        typeof turn.userText === 'string' &&
+        typeof turn.assistantText === 'string'
+      ) {
+        const u = turn.userText.trim().slice(0, 400);
+        const a = turn.assistantText.trim().slice(0, 600);
+        if (u && a) {
+          contextLines.push(`User: ${u}\nULTRON: ${a}`);
+        }
+      }
+    }
+
+    const composedInput =
+      contextLines.length > 0
+        ? `Recent conversation context:\n${contextLines.join('\n\n')}\n\nCurrent user request:\n${rawQuestion}`
+        : rawQuestion;
+
     try {
       const interaction = await ai.interactions.create({
         model,
-        input: rawQuestion,
+        input: composedInput,
         system_instruction: SYSTEM_INSTRUCTION,
         store: false,
       });
