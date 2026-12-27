@@ -44,6 +44,45 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 41)
         }
+        if (intent?.getBooleanExtra(EXTRA_WAKE_TRIGGERED, false) == true) {
+            window.decorView.postDelayed({ startListening() }, 650)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_WAKE_TRIGGERED, false)) {
+            window.decorView.postDelayed({ startListening() }, 450)
+        }
+    }
+
+    private fun enableWakeWord() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 42)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 43)
+            return
+        }
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, WakeWordService::class.java))
+            status.text = "HEY ULTRON ACTIVATION STARTING"
+            toast("Background voice activation started. Keep the ULTRON notification visible.")
+        } catch (e: Exception) {
+            toast("Android could not start microphone service: " + (e.message ?: "Please retry while ULTRON is open."))
+        }
+    }
+
+    private fun disableWakeWord() {
+        try {
+            startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_STOP))
+            status.text = "BACKGROUND LISTENING STOPPED"
+            toast("ULTRON has stopped background listening.")
+        } catch (e: Exception) {
+            toast("Could not stop voice service.")
+        }
     }
 
     private fun buildInterface() {
@@ -64,6 +103,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(0xFF91A4BD.toInt()); gravity = Gravity.CENTER
         }
         val talk = makeButton("🎙  TAP TO SPEAK") { startListening() }
+        val wakeOn = makeButton("◉  ENABLE “HEY ULTRON”") { enableWakeWord() }
+        val wakeOff = makeButton("Ⅱ  STOP BACKGROUND LISTENING") { disableWakeWord() }
         val settings = makeButton("⚙  AI SETTINGS") { showSettings() }
         transcript = TextView(this).apply {
             text = "Hello. I am ULTRON. Configure your Gemini API key, then ask me anything."
@@ -71,12 +112,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setBackgroundColor(0xFF111C2E.toInt())
         }
         val note = TextView(this).apply {
-            text = "Speech recognition uses Android speech services. Your Gemini key is encrypted on this device."
+            text = "Background voice activation uses Android speech recognition and a persistent microphone notification. On-device recognition is preferred when supported; availability and battery behaviour depend on your phone and speech engine. Your Gemini key is encrypted on this device."
             textSize = 12f; setTextColor(0xFF91A4BD.toInt()); setPadding(8, 22, 8, 8)
         }
         content.addView(logo, params())
         content.addView(status, params())
         content.addView(talk, params(72))
+        content.addView(wakeOn, params(56))
+        content.addView(wakeOff, params(52))
         content.addView(settings, params(56))
         content.addView(transcript, params())
         content.addView(note, params())
@@ -285,6 +328,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     .putString("gemini_model", modelInput.text.toString().trim().ifBlank { "gemini-2.5-flash-lite" }).apply()
                 toast("Settings saved securely.")
             }.setNegativeButton("CANCEL", null).show()
+    }
+
+    companion object {
+        const val EXTRA_WAKE_TRIGGERED = "ultron_wake_triggered"
     }
 
     private fun speak(text: String) { if (::tts.isInitialized) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ultron-answer") }
